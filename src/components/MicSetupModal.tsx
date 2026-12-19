@@ -61,13 +61,18 @@ export default function MicSetupModal({
         analyser.fftSize = 256;
         source.connect(analyser);
 
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const dataArray = new Uint8Array(analyser.fftSize);
         const updateLevel = () => {
           if (cancelled) return;
-          analyser.getByteFrequencyData(dataArray);
-          const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
-          // 0-100 범위로 정규화
-          setMicLevel(Math.min(100, Math.round((avg / 128) * 100)));
+          analyser.getByteTimeDomainData(dataArray);
+          let sumSq = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const normalized = (dataArray[i] - 128) / 128;
+            sumSq += normalized * normalized;
+          }
+          const rms = Math.sqrt(sumSq / dataArray.length);
+          const level = rms < 0.008 ? 0 : Math.min(100, Math.round(Math.pow(rms * 5.5, 0.75) * 100));
+          setMicLevel(level);
           animFrameRef.current = requestAnimationFrame(updateLevel);
         };
         updateLevel();

@@ -1,8 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Header from './components/Header';
 import TranslatorGrid from './components/TranslatorGrid';
 import InputArea from './components/InputArea';
+import type { MicPermissionState } from './components/MicSetupModal';
 import type { PaneState, LayoutMode, Message, SplitDirection } from './types';
+
+const MIC_DEVICE_STORAGE_KEY = 'translator_mic_device_id';
 
 function App() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(4);
@@ -35,6 +38,27 @@ function App() {
   const [interimText, setInterimText] = useState<string>('');
 
   const [isListening, setIsListening] = useState<boolean>(false);
+  const [micLevel, setMicLevel] = useState<number>(0);
+
+  const isSpeechSupported =
+    typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const [micPermissionState, setMicPermissionState] = useState<MicPermissionState>(() =>
+    isSpeechSupported ? 'prompt' : 'unsupported'
+  );
+  const [isMicModalOpen, setIsMicModalOpen] = useState(() => !isSpeechSupported);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>(
+    () => localStorage.getItem(MIC_DEVICE_STORAGE_KEY) || ''
+  );
+
+  const handleSelectMic = useCallback((deviceId: string) => {
+    setSelectedMicId(deviceId);
+    if (deviceId) {
+      localStorage.setItem(MIC_DEVICE_STORAGE_KEY, deviceId);
+    } else {
+      localStorage.removeItem(MIC_DEVICE_STORAGE_KEY);
+    }
+  }, []);
 
   // Handle dark mode toggle
   useEffect(() => {
@@ -142,6 +166,11 @@ function App() {
         isDarkMode={isDarkMode}
         onDarkModeToggle={() => setIsDarkMode(prev => !prev)}
         messages={messages}
+        micPermissionState={micPermissionState}
+        micDevices={micDevices}
+        selectedMicId={selectedMicId}
+        onSelectMic={handleSelectMic}
+        onOpenMicModal={() => setIsMicModalOpen(true)}
       />
       
       <main className="flex-1 overflow-hidden p-4">
@@ -156,6 +185,7 @@ function App() {
           interimText={interimText}
           onEditMessage={handleEditMessage}
           isListening={isListening}
+          micLevel={micLevel}
         />
       </main>
 
@@ -167,6 +197,15 @@ function App() {
         panes={panes.slice(0, layoutMode)}
         isListening={isListening}
         setIsListening={setIsListening}
+        onMicLevelChange={setMicLevel}
+        micPermissionState={micPermissionState}
+        onMicPermissionStateChange={setMicPermissionState}
+        micDevices={micDevices}
+        onMicDevicesChange={setMicDevices}
+        selectedMicId={selectedMicId}
+        onSelectMic={handleSelectMic}
+        isMicModalOpen={isMicModalOpen}
+        setIsMicModalOpen={setIsMicModalOpen}
       />
     </div>
   );

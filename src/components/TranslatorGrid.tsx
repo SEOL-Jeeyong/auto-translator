@@ -13,6 +13,7 @@ interface TranslatorGridProps {
   interimText: string;
   onEditMessage: (timestamp: number, newText: string) => void;
   isListening: boolean;
+  micLevel?: number;
 }
 
 export default function TranslatorGrid({ 
@@ -25,7 +26,8 @@ export default function TranslatorGrid({
   sourceLang,
   interimText,
   onEditMessage,
-  isListening
+  isListening,
+  micLevel = 0
 }: TranslatorGridProps) {
   
   // 모든 분할 창의 동일한 메시지(timestamp 기준) 높이를 똑같이 맞춤
@@ -80,6 +82,7 @@ export default function TranslatorGrid({
           interimText={interimText}
           onEditMessage={onEditMessage}
           isListening={isListening}
+          micLevel={micLevel}
         />
       ))}
     </div>

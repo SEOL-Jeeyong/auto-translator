@@ -1,5 +1,6 @@
 import type { LayoutMode, Message, SplitDirection } from '../types';
-import { Moon, Sun, Type, Columns, Rows, Download, Maximize } from 'lucide-react';
+import type { MicPermissionState } from './MicSetupModal';
+import { Moon, Sun, Type, Columns, Rows, Download, Maximize, Mic, SlidersHorizontal } from 'lucide-react';
 
 interface HeaderProps {
   layoutMode: LayoutMode;
@@ -11,6 +12,11 @@ interface HeaderProps {
   isDarkMode: boolean;
   onDarkModeToggle: () => void;
   messages: Message[];
+  micPermissionState: MicPermissionState;
+  micDevices: MediaDeviceInfo[];
+  selectedMicId: string;
+  onSelectMic: (deviceId: string) => void;
+  onOpenMicModal: () => void;
 }
 
 export default function Header({
@@ -22,7 +28,12 @@ export default function Header({
   onFontSizeChange,
   isDarkMode,
   onDarkModeToggle,
-  messages
+  messages,
+  micPermissionState,
+  micDevices,
+  selectedMicId,
+  onSelectMic,
+  onOpenMicModal,
 }: HeaderProps) {
   
   const handleExport = () => {
@@ -95,6 +106,39 @@ export default function Header({
               {mode}분할
             </button>
           ))}
+        </div>
+
+        {/* 마이크 선택 및 설정 (상단 헤더 배치) */}
+        <div className="flex items-center bg-slate-100 dark:bg-slate-700 rounded-lg p-1 space-x-1.5">
+          {micPermissionState === 'granted' && (
+            <div className="flex items-center space-x-1 pl-2">
+              <Mic className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <select
+                value={selectedMicId}
+                onChange={(e) => onSelectMic(e.target.value)}
+                className="bg-transparent text-slate-700 dark:text-slate-200 text-sm font-medium py-1 pr-1 outline-none max-w-[190px] truncate cursor-pointer"
+                title="음성 인식 마이크 선택"
+                aria-label="음성 인식 마이크 선택"
+              >
+                <option value="" className="bg-white dark:bg-slate-800">기본 마이크</option>
+                {micDevices.map((device, index) => (
+                  <option key={device.deviceId || index} value={device.deviceId} className="bg-white dark:bg-slate-800">
+                    {device.label || `마이크 ${index + 1}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenMicModal}
+            className="flex items-center space-x-1.5 px-2.5 py-1 text-sm font-medium rounded-md bg-white dark:bg-slate-600 shadow-sm text-slate-700 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
+            title="마이크 권한 및 입력 테스트"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>마이크 설정</span>
+          </button>
         </div>
       </div>
 

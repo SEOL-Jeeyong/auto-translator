@@ -1,12 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { FormEvent } from 'react';
-import { Mic, Send, Settings2 } from 'lucide-react';
+import { Mic, Send, AlertTriangle, RotateCcw } from 'lucide-react';
 import type { Message, PaneState } from '../types';
 import { SUPPORTED_LANGUAGES } from '../types';
 import { translateText } from '../utils/translate';
 import MicSetupModal, { type MicPermissionState } from './MicSetupModal';
-
-const MIC_DEVICE_STORAGE_KEY = 'translator_mic_device_id';
 
 // Declare webkitSpeechRecognition for TS
 declare global {
@@ -24,6 +22,15 @@ interface InputAreaProps {
   panes: PaneState[];
   isListening: boolean;
   setIsListening: React.Dispatch<React.SetStateAction<boolean>>;
+  onMicLevelChange?: (level: number) => void;
+  micPermissionState: MicPermissionState;
+  onMicPermissionStateChange: (state: MicPermissionState) => void;
+  micDevices: MediaDeviceInfo[];
+  onMicDevicesChange: (devices: MediaDeviceInfo[]) => void;
+  selectedMicId: string;
+  onSelectMic: (deviceId: string) => void;
+  isMicModalOpen: boolean;
+  setIsMicModalOpen: (open: boolean) => void;
 }
 
 export default function InputArea({ 
@@ -33,46 +40,155 @@ export default function InputArea({
   onInterimMessage, 
   panes,
   isListening,
-  setIsListening
+  setIsListening,
+  onMicLevelChange,
+  micPermissionState: permissionState,
+  onMicPermissionStateChange: setPermissionState,
+  micDevices,
+  onMicDevicesChange: setMicDevices,
+  selectedMicId: selectedDeviceId,
+  onSelectMic: handleSelectDevice,
+  isMicModalOpen: isModalOpen,
+  setIsMicModalOpen: setIsModalOpen,
 }: InputAreaProps) {
   const [text, setText] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+  const [isDefaultMicFallback, setIsDefaultMicFallback] = useState(false);
+  const [originalWinMicName, setOriginalWinMicName] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
   const activeStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+  const isStartingRef = useRef(false);
+  const restartTimerRef = useRef<number | null>(null);
+  const winSyncDoneForDeviceRef = useRef<string | null>(null);
+  const originalWinMicNameRef = useRef<string | null>(null);
+  const micDevicesRef = useRef<MediaDeviceInfo[]>(micDevices);
+  const lastInterimRef = useRef('');
+  const interimFinalizeTimerRef = useRef<number | null>(null);
+  const lastCommittedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const processAndTranslateRef = useRef<(rawInputText: string) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    originalWinMicNameRef.current = originalWinMicName;
+  }, [originalWinMicName]);
+
+  useEffect(() => {
+    micDevicesRef.current = micDevices;
+  }, [micDevices]);
 
   const isSpeechSupported =
     typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-
-  const [permissionState, setPermissionState] = useState<MicPermissionState>(() =>
-    isSpeechSupported ? 'prompt' : 'unsupported'
-  );
-  const [isModalOpen, setIsModalOpen] = useState(() => !isSpeechSupported);
-  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
-    () => localStorage.getItem(MIC_DEVICE_STORAGE_KEY) || ''
-  );
   
-  // panes의 최신 상태를 유지하기 위한 ref (클로저 문제 해결)
+  // 콜백/상태 setter를 ref로 보관해 useEffect 불필요한 재실행(루프) 방지
   const panesRef = useRef(panes);
   useEffect(() => {
     panesRef.current = panes;
   }, [panes]);
 
-  // isListening의 최신 상태를 유지하기 위한 ref (마이크 꺼짐 동기화 해결)
   const isListeningRef = useRef(isListening);
   useEffect(() => {
     isListeningRef.current = isListening;
   }, [isListening]);
 
-  // selectedDeviceId의 최신 상태를 유지하기 위한 ref
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
   }, [selectedDeviceId]);
 
+  const onMicLevelChangeRef = useRef(onMicLevelChange);
+  useEffect(() => {
+    onMicLevelChangeRef.current = onMicLevelChange;
+  }, [onMicLevelChange]);
+
+  const onInterimMessageRef = useRef(onInterimMessage);
+  useEffect(() => {
+    onInterimMessageRef.current = onInterimMessage;
+  }, [onInterimMessage]);
+
+  const handleSelectDeviceRef = useRef(handleSelectDevice);
+  useEffect(() => {
+    handleSelectDeviceRef.current = handleSelectDevice;
+  }, [handleSelectDevice]);
+
+  const setPermissionStateRef = useRef(setPermissionState);
+  useEffect(() => {
+    setPermissionStateRef.current = setPermissionState;
+  }, [setPermissionState]);
+
+  const setMicDevicesRef = useRef(setMicDevices);
+  useEffect(() => {
+    setMicDevicesRef.current = setMicDevices;
+  }, [setMicDevices]);
+
+  const setIsModalOpenRef = useRef(setIsModalOpen);
+  useEffect(() => {
+    setIsModalOpenRef.current = setIsModalOpen;
+  }, [setIsModalOpen]);
+
   const stopActiveStream = useCallback(() => {
+    if (interimFinalizeTimerRef.current !== null) {
+      clearTimeout(interimFinalizeTimerRef.current);
+      interimFinalizeTimerRef.current = null;
+    }
+    if (restartTimerRef.current !== null) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
     if (activeStreamRef.current) {
       activeStreamRef.current.getTracks().forEach((t) => t.stop());
       activeStreamRef.current = null;
+    }
+    setMicLevel(0);
+    onMicLevelChangeRef.current?.(0);
+  }, []);
+
+  // 활성 마이크 스트림에서 실시간 음량(0-100) 측정
+  const startAudioLevelMeter = useCallback((stream: MediaStream) => {
+    try {
+      const AudioContextClass =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioContextClass();
+      audioCtxRef.current = audioCtx;
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const dataArray = new Uint8Array(analyser.fftSize);
+      let lastReported = -1;
+
+      const updateLevel = () => {
+        if (!activeStreamRef.current) return;
+        analyser.getByteTimeDomainData(dataArray);
+        let sumSq = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          const normalized = (dataArray[i] - 128) / 128;
+          sumSq += normalized * normalized;
+        }
+        const rms = Math.sqrt(sumSq / dataArray.length);
+        // 작은 말소리도 뚜렷하게 보이도록 RMS 기반 비선형 스케일링 적용
+        const level = rms < 0.008 ? 0 : Math.min(100, Math.round(Math.pow(rms * 5.5, 0.75) * 100));
+        if (Math.abs(level - lastReported) >= 2 || (level === 0 && lastReported !== 0)) {
+          lastReported = level;
+          setMicLevel(level);
+          onMicLevelChangeRef.current?.(level);
+        }
+        animFrameRef.current = requestAnimationFrame(updateLevel);
+      };
+      updateLevel();
+    } catch {
+      // AudioContext 생성 실패 시 레벨 측정만 생략
     }
   }, []);
 
@@ -82,98 +198,214 @@ export default function InputArea({
     try {
       const allDevices = await navigator.mediaDevices.enumerateDevices();
       const audioInputs = allDevices.filter((d) => d.kind === 'audioinput');
-      setMicDevices(audioInputs);
+      setMicDevicesRef.current(audioInputs);
 
       // 저장된 장치가 현재 연결 목록에 없으면 기본 마이크로 복구
       const currentId = selectedDeviceIdRef.current;
       if (currentId && audioInputs.length > 0 && !audioInputs.some((d) => d.deviceId === currentId)) {
-        setSelectedDeviceId('');
-        localStorage.removeItem(MIC_DEVICE_STORAGE_KEY);
+        handleSelectDeviceRef.current('');
       }
     } catch {
       // 장치 목록 조회 실패 시 무시
     }
   }, []);
 
-  // 선택된 마이크 변경 및 저장
-  const handleSelectDevice = useCallback((deviceId: string) => {
-    setSelectedDeviceId(deviceId);
-    if (deviceId) {
-      localStorage.setItem(MIC_DEVICE_STORAGE_KEY, deviceId);
-    } else {
-      localStorage.removeItem(MIC_DEVICE_STORAGE_KEY);
-    }
-  }, []);
-
   // 사용자 클릭 시 브라우저 마이크 권한 요청
   const requestMicPermission = useCallback(async (): Promise<boolean> => {
     if (!navigator.mediaDevices?.getUserMedia) {
-      setPermissionState('unsupported');
+      setPermissionStateRef.current('unsupported');
       return false;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
-      setPermissionState('granted');
+      setPermissionStateRef.current('granted');
       await refreshDevices();
       return true;
     } catch {
-      setPermissionState('denied');
+      setPermissionStateRef.current('denied');
       return false;
     }
   }, [refreshDevices]);
 
-  // 선택한 마이크 트랙을 사용해 음성인식 시작 (미지원 브라우저는 기본 start로 폴백)
-  const startRecognitionWithMic = useCallback(async () => {
-    const recognition = recognitionRef.current;
-    if (!recognition) return;
-
-    stopActiveStream();
-
-    let audioTrack: MediaStreamTrack | undefined;
-    if (navigator.mediaDevices?.getUserMedia) {
-      try {
-        const constraints: MediaStreamConstraints = {
-          audio: selectedDeviceIdRef.current
-            ? { deviceId: { exact: selectedDeviceIdRef.current } }
-            : true,
-        };
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        activeStreamRef.current = stream;
-        audioTrack = stream.getAudioTracks()[0];
-      } catch (err: any) {
-        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-          setPermissionState('denied');
-          setIsListening(false);
-          setIsModalOpen(true);
-          return;
+  // 로컬 Windows 서버에 선택한 마이크를 OS 기본 녹음 장치로 동기화 요청 (비-Windows/외부 배포 시 자동 폴백)
+  const syncWindowsDefaultMic = useCallback(async (deviceId: string): Promise<{ synced: boolean; switched: boolean }> => {
+    try {
+      if (!deviceId) {
+        if (originalWinMicNameRef.current) {
+          await fetch('/api/mic/restore-default', { method: 'POST' });
+          setOriginalWinMicName(null);
+          return { synced: true, switched: true };
         }
-        // 특정 장치 연결 실패 시 기본 마이크로 폴백
-        if (selectedDeviceIdRef.current) {
-          handleSelectDevice('');
-        }
+        return { synced: true, switched: false };
       }
+
+      const device = micDevicesRef.current.find((d) => d.deviceId === deviceId);
+      if (!device?.label) {
+        return { synced: false, switched: false };
+      }
+
+      const res = await fetch('/api/mic/set-default', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: device.label }),
+      });
+      if (!res.ok) return { synced: false, switched: false };
+
+      const data = await res.json();
+      if (data?.ok) {
+        setOriginalWinMicName(data.originalDefaultMic?.name || null);
+        return { synced: true, switched: Boolean(data.switched) };
+      }
+      return { synced: false, switched: false };
+    } catch {
+      return { synced: false, switched: false };
     }
+  }, []);
+
+  // 원래 Windows 기본 마이크로 즉시 수동 복원
+  const handleRestoreWindowsMic = useCallback(async () => {
+    try {
+      await fetch('/api/mic/restore-default', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setOriginalWinMicName(null);
+    handleSelectDeviceRef.current('');
+  }, []);
+
+  // 탭 닫기·새로고침 시 원래 Windows 기본 마이크 자동 복원
+  useEffect(() => {
+    const handleUnload = () => {
+      if (originalWinMicNameRef.current && navigator.sendBeacon) {
+        navigator.sendBeacon('/api/mic/restore-default');
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, []);
+
+  // onend 직후 가벼운 재시작: 기존 마이크 스트림·AudioContext·Windows 기본 장치를 건드리지 않고 recognition만 재연결
+  const restartRecognitionOnly = useCallback(() => {
+    const recognition = recognitionRef.current;
+    if (!recognition || !isListeningRef.current || document.hidden || isStartingRef.current) return;
+
+    const isWhale = /Whale/i.test(navigator.userAgent);
+    const audioTrack = activeStreamRef.current?.getAudioTracks()[0];
+    const isWinSynced = winSyncDoneForDeviceRef.current === selectedDeviceIdRef.current;
 
     try {
-      if (audioTrack) {
+      if (!isWhale && !isWinSynced && audioTrack && selectedDeviceIdRef.current) {
         try {
           recognition.start(audioTrack);
         } catch (err: any) {
           if (err?.name === 'InvalidStateError') return;
-          // start(MediaStreamTrack) 미지원 브라우저 폴백
           recognition.start();
         }
       } else {
         recognition.start();
       }
     } catch (e: any) {
-      if (e?.name !== 'InvalidStateError') {
+      if (e?.name === 'InvalidStateError') {
+        // 직전 stop() 정리가 덜 끝난 상태면 300ms 후 1회 재시도
+        if (restartTimerRef.current !== null) clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = window.setTimeout(() => {
+          restartTimerRef.current = null;
+          if (isListeningRef.current && !document.hidden) {
+            try { recognition.start(); } catch { /* ignore */ }
+          }
+        }, 300);
+      } else {
         setIsListening(false);
         stopActiveStream();
       }
     }
-  }, [handleSelectDevice, setIsListening, stopActiveStream]);
+  }, [setIsListening, stopActiveStream]);
+
+  // 선택한 마이크 트랙을 사용해 음성인식 시작 (초기 시작·마이크 변경 시에만 Windows 동기화 및 스트림 생성)
+  const startRecognitionWithMic = useCallback(async () => {
+    const recognition = recognitionRef.current;
+    if (!recognition || isStartingRef.current || !isListeningRef.current) return;
+
+    isStartingRef.current = true;
+    stopActiveStream();
+
+    let audioTrack: MediaStreamTrack | undefined;
+    try {
+      // 1. 로컬 Windows 환경이면 OS 기본 녹음 장치를 선택한 마이크로 먼저 동기화
+      const winSync = await syncWindowsDefaultMic(selectedDeviceIdRef.current);
+      if (!isListeningRef.current) return;
+
+      winSyncDoneForDeviceRef.current = winSync.synced ? selectedDeviceIdRef.current : null;
+
+      // Windows 기본 장치 전환 직후 오디오 서브시스템 안정화 대기 (웨일 ns_recog 크래시 방지)
+      if (winSync.switched) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (!isListeningRef.current) return;
+      }
+
+      if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          const constraints: MediaStreamConstraints = {
+            audio: selectedDeviceIdRef.current
+              ? { deviceId: { exact: selectedDeviceIdRef.current } }
+              : true,
+          };
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (!isListeningRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          activeStreamRef.current = stream;
+          audioTrack = stream.getAudioTracks()[0];
+          startAudioLevelMeter(stream);
+        } catch (err: any) {
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+            setPermissionStateRef.current('denied');
+            setIsListening(false);
+            setIsModalOpenRef.current(true);
+            return;
+          }
+          // 특정 장치 연결 실패 시 기본 마이크로 폴백
+          if (selectedDeviceIdRef.current) {
+            handleSelectDeviceRef.current('');
+          }
+        }
+      }
+
+      if (!isListeningRef.current) return;
+
+      // 네이버 웨일 자체 엔진(ns_recog)은 start(MediaStreamTrack) 인자를 전달하면 크래시가 날 수 있으므로 0인자로 호출
+      const isWhale = /Whale/i.test(navigator.userAgent);
+      try {
+        if (!isWhale && !winSync.synced && audioTrack && selectedDeviceIdRef.current) {
+          try {
+            recognition.start(audioTrack);
+            setIsDefaultMicFallback(false);
+          } catch (err: any) {
+            if (err?.name === 'InvalidStateError') return;
+            recognition.start();
+            setIsDefaultMicFallback(Boolean(selectedDeviceIdRef.current));
+          }
+        } else {
+          recognition.start();
+          // Windows 기본 마이크 동기화가 성공했다면 모든 브라우저에서 선택한 마이크가 연결됨
+          setIsDefaultMicFallback(!winSync.synced && isWhale && Boolean(selectedDeviceIdRef.current));
+        }
+      } catch (e: any) {
+        if (e?.name !== 'InvalidStateError') {
+          setIsListening(false);
+          stopActiveStream();
+        }
+      }
+    } finally {
+      isStartingRef.current = false;
+    }
+  }, [setIsListening, startAudioLevelMeter, stopActiveStream, syncWindowsDefaultMic]);
 
   // 초기 진입 시 마이크 권한 확인: 미허용이면 브라우저 팝업 대신 자체 UI 모달 표시
   useEffect(() => {
@@ -191,20 +423,20 @@ export default function InputArea({
           if (!mounted) return;
 
           const state = permissionStatus.state as MicPermissionState;
-          setPermissionState(state);
+          setPermissionStateRef.current(state);
 
           if (state === 'granted') {
             await refreshDevices();
             setIsListening(true);
           } else {
             // 페이지 진입 직후 브라우저 기본 팝업이 뜨지 않도록 자체 모달만 표시
-            setIsModalOpen(true);
+            setIsModalOpenRef.current(true);
           }
 
           permissionStatus.onchange = () => {
             if (!mounted || !permissionStatus) return;
             const nextState = permissionStatus.state as MicPermissionState;
-            setPermissionState(nextState);
+            setPermissionStateRef.current(nextState);
             if (nextState === 'granted') {
               refreshDevices();
             } else {
@@ -219,8 +451,8 @@ export default function InputArea({
       }
 
       if (mounted) {
-        setPermissionState('prompt');
-        setIsModalOpen(true);
+        setPermissionStateRef.current('prompt');
+        setIsModalOpenRef.current(true);
       }
     };
 
@@ -238,9 +470,9 @@ export default function InputArea({
       }
       navigator.mediaDevices?.removeEventListener('devicechange', handleDeviceChange);
     };
-  }, [refreshDevices, setIsListening, stopActiveStream]);
+  }, [isSpeechSupported, refreshDevices, setIsListening, stopActiveStream]);
 
-  // Initialize Speech Recognition
+  // Initialize Speech Recognition (sourceLang 변경 시에만 재생성)
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRecognition) {
@@ -250,7 +482,32 @@ export default function InputArea({
       const currentLang = SUPPORTED_LANGUAGES.find(l => l.code === sourceLang);
       recognition.lang = currentLang ? currentLang.locale : sourceLang;
 
+      const commitTranscript = async (rawText: string) => {
+        const cleaned = rawText.trim();
+        if (!cleaned) return;
+
+        if (interimFinalizeTimerRef.current !== null) {
+          clearTimeout(interimFinalizeTimerRef.current);
+          interimFinalizeTimerRef.current = null;
+        }
+        lastInterimRef.current = '';
+        onInterimMessageRef.current('');
+
+        // 침묵 자동 확정 직후 브라우저가 동일 문장을 isFinal로 다시 보낼 때 중복 번역 방지
+        const now = Date.now();
+        if (cleaned === lastCommittedRef.current.text && now - lastCommittedRef.current.at < 3000) {
+          return;
+        }
+        lastCommittedRef.current = { text: cleaned, at: now };
+        await processAndTranslateRef.current(cleaned);
+      };
+
+      recognition.onstart = () => {
+        setSpeechError(null);
+      };
+
       recognition.onresult = async (event: any) => {
+        setSpeechError(null);
         let finalTranscript = '';
         let interimTranscript = '';
 
@@ -262,15 +519,36 @@ export default function InputArea({
           }
         }
 
-        // 상단 분할창으로 보여주기용 임시 텍스트 전달
-        if (interimTranscript) {
-          onInterimMessage(interimTranscript);
+        // 최종 문장이 완성되었을 때
+        if (finalTranscript.trim()) {
+          await commitTranscript(finalTranscript);
+          return;
         }
 
-        // 최종 문장이 완성되었을 때
-        if (finalTranscript) {
-          onInterimMessage(''); // 임시 텍스트 지우기
-          await processAndTranslate(finalTranscript);
+        // 상단 분할창으로 보여주기용 임시 텍스트 전달
+        if (interimTranscript.trim()) {
+          lastInterimRef.current = interimTranscript;
+          onInterimMessageRef.current(interimTranscript);
+
+          // 네이버 웨일 등 일부 엔진이 isFinal을 보내지 않고 임시 상태에 멈추는 경우 0.7초 침묵 시 자동 확정·번역
+          if (interimFinalizeTimerRef.current !== null) {
+            clearTimeout(interimFinalizeTimerRef.current);
+          }
+          interimFinalizeTimerRef.current = window.setTimeout(() => {
+            interimFinalizeTimerRef.current = null;
+            const pending = lastInterimRef.current.trim();
+            if (pending) {
+              commitTranscript(pending);
+              // 다음 문장이 이전 임시 버퍼에 이어붙지 않도록 인식 세션만 가볍게 리셋
+              if (isListeningRef.current) {
+                try {
+                  recognition.stop();
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }, 700);
         }
       };
 
@@ -279,16 +557,34 @@ export default function InputArea({
         if (event.error === 'not-allowed') {
           setIsListening(false);
           stopActiveStream();
-          setPermissionState('denied');
-          setIsModalOpen(true);
-        } else if (event.error !== 'no-speech') {
-          // 크롬에서 에러로 인해 마이크가 중단된 경우 UI 상태 동기화
+          setPermissionStateRef.current('denied');
+          setIsModalOpenRef.current(true);
+        } else if (event.error === 'audio-capture') {
+          setSpeechError('마이크 오디오 캡처에 실패했습니다. 다른 앱이나 윈도우 기본 마이크 설정을 확인해주세요.');
+          setIsListening(false);
+          stopActiveStream();
+        } else if (event.error === 'network') {
+          setSpeechError('음성 인식 서버 연결에 실패했습니다. 네트워크 상태를 확인하거나 Chrome 브라우저를 사용해 주세요.');
+          setIsListening(false);
+          stopActiveStream();
+        } else if (event.error === 'service-not-allowed') {
+          setSpeechError('브라우저에서 음성 인식 서비스가 차단되었습니다.');
+          setIsListening(false);
+          stopActiveStream();
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          // 크롬/웨일에서 에러로 인해 마이크가 중단된 경우 UI 상태 동기화
+          setSpeechError(`음성 인식 오류: ${event.error}`);
           setIsListening(false);
           stopActiveStream();
         }
       };
 
       recognition.onend = () => {
+        // 종료 시점까지 확정되지 않은 임시 문장이 남아 있으면 유실되지 않도록 즉시 확정·번역
+        if (lastInterimRef.current.trim()) {
+          commitTranscript(lastInterimRef.current);
+        }
+
         // Automatically restart if it was supposed to be listening
         if (isListeningRef.current) {
           if (document.hidden) {
@@ -296,17 +592,26 @@ export default function InputArea({
             setIsListening(false);
             stopActiveStream();
           } else {
-            // 크롬 버그 우회: onend 직후 바로 start()를 호출하면 무시되거나 에러가 날 수 있으므로 약간의 지연 추가
-            setTimeout(() => {
+            // 웨일 ns_recog 등 네이티브 엔진 스레드 안정화를 위해 250ms 지연 후 recognition만 가볍게 재시작
+            if (restartTimerRef.current !== null) {
+              clearTimeout(restartTimerRef.current);
+            }
+            restartTimerRef.current = window.setTimeout(() => {
+              restartTimerRef.current = null;
               if (isListeningRef.current && !document.hidden) {
-                startRecognitionWithMic();
+                restartRecognitionOnly();
               }
-            }, 100);
+            }, 250);
           }
         }
       };
 
       recognitionRef.current = recognition;
+
+      // 언어 변경으로 재생성되었을 때 이미 듣기 중이었다면 다시 시작
+      if (isListeningRef.current) {
+        startRecognitionWithMic();
+      }
     }
 
     return () => {
@@ -319,7 +624,7 @@ export default function InputArea({
       }
       stopActiveStream();
     };
-  }, [sourceLang, startRecognitionWithMic, stopActiveStream]); // Re-init when source language changes
+  }, [sourceLang, setIsListening, restartRecognitionOnly, startRecognitionWithMic, stopActiveStream]); // Re-init only when source language changes
 
   // 브라우저 탭 활성/비활성 상태 감지하여 마이크 상태 동기화
   useEffect(() => {
@@ -336,11 +641,12 @@ export default function InputArea({
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [isListening, setIsListening, stopActiveStream]);
 
-  // Keep recognition state synced (선택된 마이크 변경 시에도 재시작)
+  // Keep recognition state synced (선택된 마이크 변경 시 기존 인식 안전 종료 후 재시작)
   useEffect(() => {
     if (!recognitionRef.current) return;
 
     if (isListening) {
+      try { recognitionRef.current.stop(); } catch { /* ignore */ }
       startRecognitionWithMic();
     } else {
       try { recognitionRef.current.stop(); } catch { /* ignore */ }
@@ -431,6 +737,10 @@ export default function InputArea({
     });
   };
 
+  useEffect(() => {
+    processAndTranslateRef.current = processAndTranslate;
+  });
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
@@ -442,6 +752,30 @@ export default function InputArea({
 
   return (
     <>
+      {(speechError || (isListening && isDefaultMicFallback)) && (
+        <div className="bg-amber-50 dark:bg-amber-900/30 border-t border-amber-200 dark:border-amber-800 px-4 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center space-x-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>
+            {speechError ||
+              '현재 환경에서는 선택한 마이크가 아닌 시스템/브라우저 기본 마이크로 음성인식을 수행합니다. 음성이 입력되지 않으면 OS 기본 마이크를 확인해주세요.'}
+          </span>
+        </div>
+      )}
+      {!speechError && originalWinMicName && (
+        <div className="bg-blue-50 dark:bg-blue-900/20 border-t border-blue-200 dark:border-blue-800 px-4 py-1.5 text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between">
+          <span>
+            선택한 마이크가 시스템에 연결되었습니다. 창을 닫으면 원래 기본 마이크({originalWinMicName})로 자동 복원됩니다.
+          </span>
+          <button
+            type="button"
+            onClick={handleRestoreWindowsMic}
+            className="ml-3 inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-white dark:bg-slate-700 border border-blue-200 dark:border-blue-700 text-blue-700 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-slate-600 transition-colors shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>지금 복원</span>
+          </button>
+        </div>
+      )}
       <div className="bg-white dark:bg-slate-800 p-4 border-t border-slate-200 dark:border-slate-700 z-10 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)] flex items-center justify-between w-full gap-4">
         <form onSubmit={handleSubmit} className="flex items-center space-x-3 flex-1 min-w-0 pr-4">
           
@@ -474,58 +808,39 @@ export default function InputArea({
             <Send className="w-5 h-5" />
           </button>
 
-          {/* 마이크 장치 선택 및 설정 */}
-          <div className="flex items-center space-x-1.5 shrink-0">
-            {permissionState === 'granted' && (
-              <select
-                value={selectedDeviceId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  if (isListening && recognitionRef.current) {
-                    try { recognitionRef.current.stop(); } catch { /* ignore */ }
-                  }
-                  handleSelectDevice(nextId);
-                }}
-                className="bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm px-2.5 py-2.5 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 max-w-[170px] truncate"
-                title="음성 인식 마이크 선택"
-                aria-label="음성 인식 마이크 선택"
-              >
-                <option value="">기본 마이크</option>
-                {micDevices.map((device, index) => (
-                  <option key={device.deviceId || index} value={device.deviceId}>
-                    {device.label || `마이크 ${index + 1}`}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(true)}
-              className="p-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition-colors shrink-0"
-              title="마이크 권한 및 장치 테스트"
-              aria-label="마이크 권한 및 장치 테스트"
-            >
-              <Settings2 className="w-5 h-5" />
-            </button>
-          </div>
-
           {/* Google Style Mic Toggle Button */}
           <button
             type="button"
             onClick={toggleListening}
-            className={`relative w-14 h-14 rounded-full flex items-center justify-center transition-all duration-300 shadow-md shrink-0 ${
+            className={`relative w-14 h-14 rounded-full flex items-center justify-center transition-all duration-100 shadow-md shrink-0 ${
               isListening 
-                ? 'bg-[#00a1f1] scale-110 shadow-[0_0_20px_rgba(0,161,241,0.6)]' 
+                ? 'bg-[#00a1f1]' 
                 : 'bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600'
             }`}
+            style={
+              isListening
+                ? {
+                    transform: `scale(${1.05 + (micLevel / 100) * 0.22})`,
+                    boxShadow: `0 0 ${10 + Math.round((micLevel / 100) * 34)}px rgba(0,161,241,${0.35 + (micLevel / 100) * 0.65})`,
+                  }
+                : undefined
+            }
             title={isListening ? "마이크 끄기" : "마이크 켜기"}
           >
             {isListening ? (
-              <div className="flex items-center justify-center space-x-[4px] relative z-10">
-                <div className="w-[4px] h-[16px] bg-slate-900 rounded-full animate-eq1"></div>
-                <div className="w-[4px] h-[22px] bg-slate-900 rounded-full animate-eq2"></div>
-                <div className="w-[4px] h-[16px] bg-slate-900 rounded-full animate-eq3"></div>
+              <div className="flex items-center justify-center space-x-[4px] relative z-10 h-[26px]">
+                <div
+                  className="w-[4px] h-[26px] bg-slate-900 rounded-full origin-center transition-transform duration-75"
+                  style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.7})` }}
+                ></div>
+                <div
+                  className="w-[4px] h-[26px] bg-slate-900 rounded-full origin-center transition-transform duration-75"
+                  style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.8})` }}
+                ></div>
+                <div
+                  className="w-[4px] h-[26px] bg-slate-900 rounded-full origin-center transition-transform duration-75"
+                  style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.6})` }}
+                ></div>
               </div>
             ) : (
               <Mic className="w-6 h-6 text-[#4bc0e8]" strokeWidth={2} />

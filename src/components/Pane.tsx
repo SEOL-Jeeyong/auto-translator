@@ -13,9 +13,10 @@ interface PaneProps {
   interimText?: string;
   onEditMessage?: (timestamp: number, newText: string) => void;
   isListening?: boolean;
+  micLevel?: number;
 }
 
-export default function Pane({ pane, fontSize, messages, onLangChange, selectedLangs, isInputPane = false, interimText = '', onEditMessage, isListening = false }: PaneProps) {
+export default function Pane({ pane, fontSize, messages, onLangChange, selectedLangs, isInputPane = false, interimText = '', onEditMessage, isListening = false, micLevel = 0 }: PaneProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
   // 편집 모드 상태
@@ -112,10 +113,19 @@ export default function Pane({ pane, fontSize, messages, onLangChange, selectedL
             <div className="absolute inset-0 bg-blue-400 dark:bg-blue-500 rounded-full blur-[8px] opacity-30 animate-[pulse_1.5s_cubic-bezier(0.4,0,0.6,1)_infinite]"></div>
             
             <span className="text-xs font-bold text-blue-700 dark:text-blue-300 tracking-wide relative z-10 whitespace-nowrap">음성 인식 중</span>
-            <div className="flex items-center justify-center space-x-[2px] relative z-10">
-              <div className="w-[2px] h-[10px] bg-blue-700 dark:bg-blue-300 rounded-full animate-eq1" style={{ animationDuration: '0.7s' }}></div>
-              <div className="w-[2px] h-[14px] bg-blue-700 dark:bg-blue-300 rounded-full animate-eq2" style={{ animationDuration: '0.5s' }}></div>
-              <div className="w-[2px] h-[10px] bg-blue-700 dark:bg-blue-300 rounded-full animate-eq3" style={{ animationDuration: '0.8s' }}></div>
+            <div className="flex items-center justify-center space-x-[2.5px] relative z-10 h-[16px]">
+              <div
+                className="w-[2.5px] h-[16px] bg-blue-700 dark:bg-blue-300 rounded-full origin-center transition-transform duration-75"
+                style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.7})` }}
+              ></div>
+              <div
+                className="w-[2.5px] h-[16px] bg-blue-700 dark:bg-blue-300 rounded-full origin-center transition-transform duration-75"
+                style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.8})` }}
+              ></div>
+              <div
+                className="w-[2.5px] h-[16px] bg-blue-700 dark:bg-blue-300 rounded-full origin-center transition-transform duration-75"
+                style={{ transform: `scaleY(${0.2 + Math.min(1, micLevel / 100) * 0.6})` }}
+              ></div>
             </div>
           </div>
         )}
@@ -141,7 +151,9 @@ export default function Pane({ pane, fontSize, messages, onLangChange, selectedL
               key={msg.id} 
               data-timestamp={msg.timestamp}
               className={`group flex items-start justify-between p-3 rounded-lg transition-colors ${
-                isLatest ? 'bg-blue-50/80 dark:bg-blue-900/40' : 'hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                isLatest
+                  ? 'bg-blue-200/85 border-2 border-blue-400 shadow-sm dark:bg-blue-900/60 dark:border-blue-400/80'
+                  : 'border-2 border-transparent hover:bg-slate-50 dark:hover:bg-slate-700/50'
               }`}
             >
               <div className={`flex-1 whitespace-pre-wrap break-words tracking-wide ${

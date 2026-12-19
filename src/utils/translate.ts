@@ -2,26 +2,54 @@ export async function translateText(text: string, sourceLang: string, targetLang
   if (!text.trim()) return '';
   if (sourceLang === targetLang) return text;
 
-  try {
-    // translate.googleapis.com 대신 구글 확장프로그램 공식 엔드포인트 사용 (차단 확률이 훨씬 낮음)
+  const tryClients5 = async (): Promise<string> => {
     const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${sourceLang}&tl=${targetLang}&q=${encodeURIComponent(text)}`;
-    let response = await fetch(url);
-    
-    // 만약 실패했다면 0.5초 후 1회 재시도
-    if (!response.ok) {
-      await new Promise(resolve => setTimeout(resolve, 500));
-      response = await fetch(url);
-    }
-    
+    const response = await fetch(url);
+    if (!response.ok) return '';
     const data = await response.json();
-    
-    // clients5 엔드포인트는 ["번역문장1", "번역문장2"] 형태의 배열을 반환함
     if (Array.isArray(data)) {
-      return data.join('');
+      const joined = data
+        .map((item) => (Array.isArray(item) ? item[0] : item))
+        .filter((s): s is string => typeof s === 'string')
+        .join('')
+        .trim();
+      return joined;
     }
-    return text;
+    return '';
+  };
+
+  const tryGtxFallback = async (): Promise<string> => {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
+    const response = await fetch(url);
+    if (!response.ok) return '';
+    const data = await response.json();
+    if (Array.isArray(data) && Array.isArray(data[0])) {
+      return data[0]
+        .map((seg: unknown) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+        .join('')
+        .trim();
+    }
+    return '';
+  };
+
+  try {
+    let result = await tryClients5();
+    if (result) return result;
+
+    // 1차 실패·빈 응답 시 0.3초 후 대체 엔드포인트(gtx)로 폴백
+    await new Promise(resolve => setTimeout(resolve, 300));
+    result = await tryGtxFallback();
+    if (result) return result;
+
+    return '번역 오류 발생';
   } catch (error) {
     console.error('Translation error:', error);
+    try {
+      const fallback = await tryGtxFallback();
+      if (fallback) return fallback;
+    } catch {
+      // ignore
+    }
     return '번역 오류 발생';
   }
 }
