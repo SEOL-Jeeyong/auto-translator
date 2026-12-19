@@ -61,6 +61,9 @@ export default function InputArea({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const isStartingRef = useRef(false);
+  const isRecognizingRef = useRef(false);
+  const consecutiveErrorsRef = useRef(0);
+  const lastResultTimeRef = useRef<number>(0);
   const restartTimerRef = useRef<number | null>(null);
   const winSyncDoneForDeviceRef = useRef<string | null>(null);
   const originalWinMicNameRef = useRef<string | null>(null);
@@ -68,7 +71,14 @@ export default function InputArea({
   const lastInterimRef = useRef('');
   const interimFinalizeTimerRef = useRef<number | null>(null);
   const lastCommittedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const lastVoiceTimeRef = useRef<number>(0);
+  const sourceLangRef = useRef(sourceLang);
   const processAndTranslateRef = useRef<(rawInputText: string) => Promise<void>>(async () => {});
+  const createRecognitionRef = useRef<() => any>(() => null);
+
+  useEffect(() => {
+    sourceLangRef.current = sourceLang;
+  }, [sourceLang]);
 
   useEffect(() => {
     originalWinMicNameRef.current = originalWinMicName;
@@ -179,6 +189,9 @@ export default function InputArea({
         const rms = Math.sqrt(sumSq / dataArray.length);
         // 작은 말소리도 뚜렷하게 보이도록 RMS 기반 비선형 스케일링 적용
         const level = rms < 0.008 ? 0 : Math.min(100, Math.round(Math.pow(rms * 5.5, 0.75) * 100));
+        if (level >= 6) {
+          lastVoiceTimeRef.current = Date.now();
+        }
         if (Math.abs(level - lastReported) >= 2 || (level === 0 && lastReported !== 0)) {
           lastReported = level;
           setMicLevel(level);
@@ -289,10 +302,13 @@ export default function InputArea({
     };
   }, []);
 
-  // onend 직후 가벼운 재시작: 기존 마이크 스트림·AudioContext·Windows 기본 장치를 건드리지 않고 recognition만 재연결
+  // onend 직후 가벼운 재시작: 기존 마이크 스트림·AudioContext·Windows 기본 장치를 유지하되,
+  // 네이버 웨일 ns_recog 재사용 시 좀비 상태 방지를 위해 새 SpeechRecognition 인스턴스로 깔끔히 재연결
   const restartRecognitionOnly = useCallback(() => {
-    const recognition = recognitionRef.current;
-    if (!recognition || !isListeningRef.current || document.hidden || isStartingRef.current) return;
+    if (!isListeningRef.current || document.hidden || isStartingRef.current) return;
+
+    const recognition = createRecognitionRef.current();
+    if (!recognition) return;
 
     const isWhale = /Whale/i.test(navigator.userAgent);
     const audioTrack = activeStreamRef.current?.getAudioTracks()[0];
@@ -310,21 +326,13 @@ export default function InputArea({
         recognition.start();
       }
     } catch (e: any) {
-      if (e?.name === 'InvalidStateError') {
-        // 직전 stop() 정리가 덜 끝난 상태면 300ms 후 1회 재시도
-        if (restartTimerRef.current !== null) clearTimeout(restartTimerRef.current);
-        restartTimerRef.current = window.setTimeout(() => {
-          restartTimerRef.current = null;
-          if (isListeningRef.current && !document.hidden) {
-            try { recognition.start(); } catch { /* ignore */ }
-          }
-        }, 300);
-      } else {
-        setIsListening(false);
-        stopActiveStream();
+      isRecognizingRef.current = false;
+      if (e?.name !== 'InvalidStateError') {
+        // 일시적 시작 실패는 워치독이 1.5초 뒤 자동 복구하도록 둠
+        console.warn('Speech recognition restart warning:', e);
       }
     }
-  }, [setIsListening, stopActiveStream]);
+  }, []);
 
   // 선택한 마이크 트랙을 사용해 음성인식 시작 (초기 시작·마이크 변경 시에만 Windows 동기화 및 스트림 생성)
   const startRecognitionWithMic = useCallback(async () => {
@@ -472,159 +480,235 @@ export default function InputArea({
     };
   }, [isSpeechSupported, refreshDevices, setIsListening, stopActiveStream]);
 
-  // Initialize Speech Recognition (sourceLang 변경 시에만 재생성)
-  useEffect(() => {
+  // 새 SpeechRecognition 인스턴스 생성 (이전 인스턴스 이벤트 해제 후 교체)
+  const createRecognitionInstance = useCallback(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true; // Show results while speaking
-      const currentLang = SUPPORTED_LANGUAGES.find(l => l.code === sourceLang);
-      recognition.lang = currentLang ? currentLang.locale : sourceLang;
+    if (!SpeechRecognition) return null;
 
-      const commitTranscript = async (rawText: string) => {
-        const cleaned = rawText.trim();
-        if (!cleaned) return;
+    if (recognitionRef.current) {
+      const old = recognitionRef.current;
+      old.onstart = null;
+      old.onresult = null;
+      old.onerror = null;
+      old.onend = null;
+      if (isRecognizingRef.current) {
+        try { old.abort(); } catch { /* ignore */ }
+        isRecognizingRef.current = false;
+      }
+    }
 
-        if (interimFinalizeTimerRef.current !== null) {
-          clearTimeout(interimFinalizeTimerRef.current);
-          interimFinalizeTimerRef.current = null;
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true; // Show results while speaking
+    const currentLang = SUPPORTED_LANGUAGES.find(l => l.code === sourceLangRef.current);
+    recognition.lang = currentLang ? currentLang.locale : sourceLangRef.current;
+
+    const commitTranscript = async (rawText: string) => {
+      const cleaned = rawText.trim();
+      if (!cleaned) return;
+
+      if (interimFinalizeTimerRef.current !== null) {
+        clearTimeout(interimFinalizeTimerRef.current);
+        interimFinalizeTimerRef.current = null;
+      }
+      lastInterimRef.current = '';
+      onInterimMessageRef.current('');
+
+      // 침묵 자동 확정 직후 브라우저가 동일 문장을 isFinal로 다시 보낼 때 중복 번역 방지
+      const now = Date.now();
+      if (cleaned === lastCommittedRef.current.text && now - lastCommittedRef.current.at < 3000) {
+        return;
+      }
+      lastCommittedRef.current = { text: cleaned, at: now };
+      await processAndTranslateRef.current(cleaned);
+    };
+
+    recognition.onstart = () => {
+      isRecognizingRef.current = true;
+      consecutiveErrorsRef.current = 0;
+      lastResultTimeRef.current = Date.now();
+      setSpeechError(null);
+    };
+
+    recognition.onresult = async (event: any) => {
+      isRecognizingRef.current = true;
+      consecutiveErrorsRef.current = 0;
+      lastResultTimeRef.current = Date.now();
+      setSpeechError(null);
+      let finalTranscript = '';
+      let interimTranscript = '';
+
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
         }
-        lastInterimRef.current = '';
-        onInterimMessageRef.current('');
+      }
 
-        // 침묵 자동 확정 직후 브라우저가 동일 문장을 isFinal로 다시 보낼 때 중복 번역 방지
-        const now = Date.now();
-        if (cleaned === lastCommittedRef.current.text && now - lastCommittedRef.current.at < 3000) {
-          return;
-        }
-        lastCommittedRef.current = { text: cleaned, at: now };
-        await processAndTranslateRef.current(cleaned);
-      };
+      // 최종 문장이 완성되었을 때
+      if (finalTranscript.trim()) {
+        await commitTranscript(finalTranscript);
+        return;
+      }
 
-      recognition.onstart = () => {
-        setSpeechError(null);
-      };
+      // 상단 분할창으로 보여주기용 임시 텍스트 전달
+      if (interimTranscript.trim()) {
+        lastInterimRef.current = interimTranscript;
+        onInterimMessageRef.current(interimTranscript);
 
-      recognition.onresult = async (event: any) => {
-        setSpeechError(null);
-        let finalTranscript = '';
-        let interimTranscript = '';
-
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript;
-          } else {
-            interimTranscript += event.results[i][0].transcript;
-          }
-        }
-
-        // 최종 문장이 완성되었을 때
-        if (finalTranscript.trim()) {
-          await commitTranscript(finalTranscript);
-          return;
-        }
-
-        // 상단 분할창으로 보여주기용 임시 텍스트 전달
-        if (interimTranscript.trim()) {
-          lastInterimRef.current = interimTranscript;
-          onInterimMessageRef.current(interimTranscript);
-
-          // 네이버 웨일 등 일부 엔진이 isFinal을 보내지 않고 임시 상태에 멈추는 경우 0.7초 침묵 시 자동 확정·번역
+        // 네이버 웨일 등 일부 엔진이 isFinal을 보내지 않고 임시 상태에 멈추는 경우 1.2초 침묵 시 자동 확정·번역
+        // 단, 실제 마이크 음량(lastVoiceTimeRef)으로 아직 말하는 중이면 끊지 않고 말 끝날 때까지 대기
+        const scheduleFinalize = (delayMs: number) => {
           if (interimFinalizeTimerRef.current !== null) {
             clearTimeout(interimFinalizeTimerRef.current);
           }
           interimFinalizeTimerRef.current = window.setTimeout(() => {
             interimFinalizeTimerRef.current = null;
             const pending = lastInterimRef.current.trim();
-            if (pending) {
-              commitTranscript(pending);
-              // 다음 문장이 이전 임시 버퍼에 이어붙지 않도록 인식 세션만 가볍게 리셋
-              if (isListeningRef.current) {
-                try {
-                  recognition.stop();
-                } catch {
-                  // ignore
-                }
+            if (!pending) return;
+
+            const silenceMs = Date.now() - lastVoiceTimeRef.current;
+            if (activeStreamRef.current && silenceMs < 800) {
+              // 아직 목소리가 감지 중이므로 문장 뒷부분이 잘리지 않게 300ms 후 재확인
+              scheduleFinalize(300);
+              return;
+            }
+
+            commitTranscript(pending);
+            // 다음 문장이 이전 임시 버퍼에 이어붙지 않도록 인식 세션만 가볍게 리셋
+            if (isListeningRef.current) {
+              try {
+                recognition.stop();
+              } catch {
+                // ignore
               }
             }
-          }, 700);
-        }
-      };
+          }, delayMs);
+        };
 
-      recognition.onerror = (event: any) => {
-        console.error('Speech recognition error', event.error);
-        if (event.error === 'not-allowed') {
-          setIsListening(false);
-          stopActiveStream();
-          setPermissionStateRef.current('denied');
-          setIsModalOpenRef.current(true);
-        } else if (event.error === 'audio-capture') {
-          setSpeechError('마이크 오디오 캡처에 실패했습니다. 다른 앱이나 윈도우 기본 마이크 설정을 확인해주세요.');
-          setIsListening(false);
-          stopActiveStream();
-        } else if (event.error === 'network') {
-          setSpeechError('음성 인식 서버 연결에 실패했습니다. 네트워크 상태를 확인하거나 Chrome 브라우저를 사용해 주세요.');
-          setIsListening(false);
-          stopActiveStream();
-        } else if (event.error === 'service-not-allowed') {
-          setSpeechError('브라우저에서 음성 인식 서비스가 차단되었습니다.');
-          setIsListening(false);
-          stopActiveStream();
-        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-          // 크롬/웨일에서 에러로 인해 마이크가 중단된 경우 UI 상태 동기화
-          setSpeechError(`음성 인식 오류: ${event.error}`);
-          setIsListening(false);
-          stopActiveStream();
-        }
-      };
-
-      recognition.onend = () => {
-        // 종료 시점까지 확정되지 않은 임시 문장이 남아 있으면 유실되지 않도록 즉시 확정·번역
-        if (lastInterimRef.current.trim()) {
-          commitTranscript(lastInterimRef.current);
-        }
-
-        // Automatically restart if it was supposed to be listening
-        if (isListeningRef.current) {
-          if (document.hidden) {
-            // 브라우저 탭이 숨겨지면 크롬이 마이크를 강제로 끕니다. UI 상태를 꺼짐으로 동기화합니다.
-            setIsListening(false);
-            stopActiveStream();
-          } else {
-            // 웨일 ns_recog 등 네이티브 엔진 스레드 안정화를 위해 250ms 지연 후 recognition만 가볍게 재시작
-            if (restartTimerRef.current !== null) {
-              clearTimeout(restartTimerRef.current);
-            }
-            restartTimerRef.current = window.setTimeout(() => {
-              restartTimerRef.current = null;
-              if (isListeningRef.current && !document.hidden) {
-                restartRecognitionOnly();
-              }
-            }, 250);
-          }
-        }
-      };
-
-      recognitionRef.current = recognition;
-
-      // 언어 변경으로 재생성되었을 때 이미 듣기 중이었다면 다시 시작
-      if (isListeningRef.current) {
-        startRecognitionWithMic();
+        scheduleFinalize(1200);
       }
+    };
+
+    recognition.onerror = (event: any) => {
+      console.error('Speech recognition error', event.error);
+      if (event.error === 'not-allowed') {
+        isRecognizingRef.current = false;
+        setIsListening(false);
+        stopActiveStream();
+        setPermissionStateRef.current('denied');
+        setIsModalOpenRef.current(true);
+      } else if (event.error === 'service-not-allowed') {
+        isRecognizingRef.current = false;
+        setSpeechError('브라우저에서 음성 인식 서비스가 차단되었습니다.');
+        setIsListening(false);
+        stopActiveStream();
+      } else if (event.error === 'no-speech' || event.error === 'aborted') {
+        // 정상적인 무음 종료·중단은 무시하고 onend/워치독이 재시작
+        return;
+      } else {
+        // audio-capture, network 등 일시적 오류는 즉시 마이크를 끄지 않고 최대 3회까지 자동 재연결 시도
+        isRecognizingRef.current = false;
+        consecutiveErrorsRef.current += 1;
+        if (consecutiveErrorsRef.current <= 3 && isListeningRef.current) {
+          if (restartTimerRef.current !== null) clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            if (isListeningRef.current && !document.hidden) {
+              restartRecognitionOnly();
+            }
+          }, 600);
+          return;
+        }
+
+        const msg =
+          event.error === 'audio-capture'
+            ? '마이크 오디오 캡처에 실패했습니다. 다른 앱이나 윈도우 기본 마이크 설정을 확인해주세요.'
+            : event.error === 'network'
+              ? '음성 인식 서버 연결에 실패했습니다. 네트워크 상태를 확인하거나 Chrome 브라우저를 사용해 주세요.'
+              : `음성 인식 오류: ${event.error}`;
+        setSpeechError(msg);
+        setIsListening(false);
+        stopActiveStream();
+      }
+    };
+
+    recognition.onend = () => {
+      isRecognizingRef.current = false;
+      // 종료 시점까지 확정되지 않은 임시 문장이 남아 있으면 유실되지 않도록 즉시 확정·번역
+      if (lastInterimRef.current.trim()) {
+        commitTranscript(lastInterimRef.current);
+      }
+
+      // Automatically restart if it was supposed to be listening
+      if (isListeningRef.current) {
+        if (document.hidden) {
+          // 브라우저 탭이 숨겨지면 크롬이 마이크를 강제로 끕니다. UI 상태를 꺼짐으로 동기화합니다.
+          setIsListening(false);
+          stopActiveStream();
+        } else {
+          // 웨일 ns_recog 등 네이티브 엔진 스레드 안정화를 위해 350ms 지연 후 새 인스턴스로 재시작
+          if (restartTimerRef.current !== null) {
+            clearTimeout(restartTimerRef.current);
+          }
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = null;
+            if (isListeningRef.current && !document.hidden) {
+              restartRecognitionOnly();
+            }
+          }, 350);
+        }
+      }
+    };
+
+    recognitionRef.current = recognition;
+    return recognition;
+  }, [restartRecognitionOnly, setIsListening, stopActiveStream]);
+
+  useEffect(() => {
+    createRecognitionRef.current = createRecognitionInstance;
+  }, [createRecognitionInstance]);
+
+  // Initialize Speech Recognition (sourceLang 변경 시에만 재생성)
+  useEffect(() => {
+    const rec = createRecognitionInstance();
+    if (rec && isListeningRef.current) {
+      startRecognitionWithMic();
     }
 
     return () => {
+      isRecognizingRef.current = false;
       if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
+        const old = recognitionRef.current;
+        old.onend = null;
+        try { old.stop(); } catch { /* ignore */ }
       }
       stopActiveStream();
     };
-  }, [sourceLang, setIsListening, restartRecognitionOnly, startRecognitionWithMic, stopActiveStream]); // Re-init only when source language changes
+  }, [sourceLang, createRecognitionInstance, startRecognitionWithMic, stopActiveStream]);
+
+  // 자가 복구 워치독: 듣기 상태인데 엔진이 멈춰 있거나(미시작/좀비) 말소리가 들어오는데 4.5초간 무응답이면 자동 복구
+  useEffect(() => {
+    if (!isListening) return;
+
+    const watchdogId = window.setInterval(() => {
+      if (!isListeningRef.current || document.hidden || isStartingRef.current || restartTimerRef.current !== null) {
+        return;
+      }
+
+      const now = Date.now();
+      const notRunning = !isRecognizingRef.current;
+      const voiceActive = now - lastVoiceTimeRef.current < 1500;
+      const noResultForTooLong = voiceActive && now - lastResultTimeRef.current > 4500;
+
+      if (notRunning || noResultForTooLong) {
+        restartRecognitionOnly();
+      }
+    }, 1500);
+
+    return () => clearInterval(watchdogId);
+  }, [isListening, restartRecognitionOnly]);
 
   // 브라우저 탭 활성/비활성 상태 감지하여 마이크 상태 동기화
   useEffect(() => {
