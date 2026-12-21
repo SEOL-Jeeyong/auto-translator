@@ -11,5 +11,13 @@ start "글로벌 번역기 서버" cmd /c "npm run dev"
 :: 서버가 켜질 때까지 3초 대기
 timeout /t 3 /nobreak > nul
 
-:: 브라우저로 앱 열기
-start http://localhost:5173
+:: 구글 크롬(Chrome)으로 앱 우선 열기 (크롬 미설치 시 기본 브라우저로 폴백)
+if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
+    start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" "http://localhost:5173"
+) else if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
+    start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" "http://localhost:5173"
+) else if exist "%LocalAppData%\Google\Chrome\Application\chrome.exe" (
+    start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" "http://localhost:5173"
+) else (
+    start "" "http://localhost:5173"
+)

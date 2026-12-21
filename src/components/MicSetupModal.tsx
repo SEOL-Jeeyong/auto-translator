@@ -12,6 +12,7 @@ interface MicSetupModalProps {
   onRequestPermission: () => Promise<boolean>;
   onStartListening: () => void;
   onClose: () => void;
+  variant?: 'modal' | 'dropdown';
 }
 
 export default function MicSetupModal({
@@ -23,6 +24,7 @@ export default function MicSetupModal({
   onRequestPermission,
   onStartListening,
   onClose,
+  variant = 'modal',
 }: MicSetupModalProps) {
   const [isRequesting, setIsRequesting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -119,14 +121,15 @@ export default function MicSetupModal({
     onClose();
   };
 
-  return (
+  const panel = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="mic-modal-title"
+      className={
+        variant === 'dropdown'
+          ? 'w-max min-w-[460px] max-w-[92vw] rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden'
+          : 'w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden'
+      }
+      role={variant === 'dropdown' ? 'menu' : undefined}
     >
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
         {/* 상단 헤더 */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700">
           <div className="flex items-center space-x-2.5">
@@ -201,25 +204,53 @@ export default function MicSetupModal({
           {permissionState === 'granted' && (
             <div className="space-y-4">
               <div>
-                <label
-                  htmlFor="mic-device-select-modal"
+                <p
+                  id="mic-device-list-label"
                   className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2"
                 >
                   음성 인식에 사용할 마이크 선택
-                </label>
-                <select
-                  id="mic-device-select-modal"
-                  value={selectedDeviceId}
-                  onChange={(e) => onSelectDevice(e.target.value)}
-                  className="w-full rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-600 outline-none focus:ring-2 focus:ring-blue-500"
+                </p>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="mic-device-list-label"
+                  className="space-y-1.5"
                 >
-                  <option value="">시스템 기본 마이크</option>
-                  {devices.map((device, index) => (
-                    <option key={device.deviceId || index} value={device.deviceId}>
-                      {device.label || `마이크 ${index + 1}`}
-                    </option>
-                  ))}
-                </select>
+                  {[
+                    { id: '', label: '시스템 기본 마이크' },
+                    ...devices.map((device, index) => ({
+                      id: device.deviceId,
+                      label: device.label || `마이크 ${index + 1}`,
+                    })),
+                  ].map((item, idx) => {
+                    const isSelected = selectedDeviceId === item.id;
+                    return (
+                      <button
+                        key={item.id || `default-${idx}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => onSelectDevice(item.id)}
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left text-sm whitespace-nowrap transition-colors ${
+                          isSelected
+                            ? 'bg-blue-50 dark:bg-blue-900/40 border-blue-400 dark:border-blue-500 text-blue-700 dark:text-blue-200 font-semibold shadow-sm'
+                            : 'bg-slate-50 dark:bg-slate-700/60 border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Mic
+                            className={`w-4 h-4 shrink-0 ${
+                              isSelected ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-400'
+                            }`}
+                          />
+                          <span className="whitespace-nowrap truncate">{item.label}</span>
+                        </span>
+                        {isSelected && (
+                          <Check className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* 실시간 입력 레벨 미터 */}
@@ -307,6 +338,27 @@ export default function MicSetupModal({
           )}
         </div>
       </div>
+  );
+
+  if (variant === 'dropdown') {
+    return (
+      <div
+        className="absolute top-full right-0 mt-2 z-50"
+        aria-label="마이크 설정 드롭다운"
+      >
+        {panel}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mic-modal-title"
+    >
+      {panel}
     </div>
   );
 }

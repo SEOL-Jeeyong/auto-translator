@@ -12,12 +12,19 @@ export interface PaneState {
   targetLang: string;
 }
 
-export type LayoutMode = 2 | 3 | 4;
+export interface PinnedKeyword {
+  id: string;
+  text: string;
+  sourceLang: string;
+  translations: Record<string, string>;
+}
+
+export type LayoutMode = 2 | 3 | 4 | 5;
 export type SplitDirection = 'horizontal' | 'vertical';
 
 // SUPPORTED_LANGUAGES constant can be added here
 export const SUPPORTED_LANGUAGES = [
-  { code: 'ko', locale: 'ko-KR', name: '한국어 / 한국어' },
+  { code: 'ko', locale: 'ko-KR', name: '한국어' },
   { code: 'ne', locale: 'ne-NP', name: '네팔어 / नेपाली' },
   { code: 'de', locale: 'de-DE', name: '독일어 / Deutsch' },
   { code: 'ru', locale: 'ru-RU', name: '러시아어 / Русский' },

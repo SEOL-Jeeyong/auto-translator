@@ -4,7 +4,7 @@ import { Mic, Send, AlertTriangle, RotateCcw } from 'lucide-react';
 import type { Message, PaneState } from '../types';
 import { SUPPORTED_LANGUAGES } from '../types';
 import { translateText } from '../utils/translate';
-import MicSetupModal, { type MicPermissionState } from './MicSetupModal';
+import type { MicPermissionState } from './MicSetupModal';
 
 // Declare webkitSpeechRecognition for TS
 declare global {
@@ -16,7 +16,6 @@ declare global {
 
 interface InputAreaProps {
   sourceLang: string;
-  onSourceLangChange: (lang: string) => void;
   onNewMessage: (msg: Message) => void;
   onInterimMessage: (text: string) => void;
   panes: PaneState[];
@@ -31,11 +30,12 @@ interface InputAreaProps {
   onSelectMic: (deviceId: string) => void;
   isMicModalOpen: boolean;
   setIsMicModalOpen: (open: boolean) => void;
+  activeTarget: 'messages' | 'keywords';
+  onAddKeyword: (text: string) => void;
 }
 
 export default function InputArea({ 
   sourceLang, 
-  onSourceLangChange, 
   onNewMessage, 
   onInterimMessage, 
   panes,
@@ -48,10 +48,17 @@ export default function InputArea({
   onMicDevicesChange: setMicDevices,
   selectedMicId: selectedDeviceId,
   onSelectMic: handleSelectDevice,
-  isMicModalOpen: isModalOpen,
+  isMicModalOpen,
   setIsMicModalOpen: setIsModalOpen,
+  activeTarget,
+  onAddKeyword,
 }: InputAreaProps) {
   const [text, setText] = useState('');
+  const [isInputFlashing, setIsInputFlashing] = useState(false);
+  const textInputRef = useRef<HTMLInputElement>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const wasListeningBeforeTtsRef = useRef(false);
+  const isTtsSpeakingRef = useRef(false);
   const [micLevel, setMicLevel] = useState(0);
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [isDefaultMicFallback, setIsDefaultMicFallback] = useState(false);
@@ -222,24 +229,6 @@ export default function InputArea({
       // 장치 목록 조회 실패 시 무시
     }
   }, []);
-
-  // 사용자 클릭 시 브라우저 마이크 권한 요청
-  const requestMicPermission = useCallback(async (): Promise<boolean> => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setPermissionStateRef.current('unsupported');
-      return false;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
-      setPermissionStateRef.current('granted');
-      await refreshDevices();
-      return true;
-    } catch {
-      setPermissionStateRef.current('denied');
-      return false;
-    }
-  }, [refreshDevices]);
 
   // 로컬 Windows 서버에 선택한 마이크를 OS 기본 녹음 장치로 동기화 요청 (비-Windows/외부 배포 시 자동 폴백)
   const syncWindowsDefaultMic = useCallback(async (deviceId: string): Promise<{ synced: boolean; switched: boolean }> => {
@@ -636,8 +625,8 @@ export default function InputArea({
 
     recognition.onend = () => {
       isRecognizingRef.current = false;
-      // 종료 시점까지 확정되지 않은 임시 문장이 남아 있으면 유실되지 않도록 즉시 확정·번역
-      if (lastInterimRef.current.trim()) {
+      // 종료 시점까지 확정되지 않은 임시 문장이 남아 있으면 유실되지 않도록 즉시 확정·번역 (단, TTS 재생 중단은 제외)
+      if (!isTtsSpeakingRef.current && lastInterimRef.current.trim()) {
         commitTranscript(lastInterimRef.current);
       }
 
@@ -741,6 +730,10 @@ export default function InputArea({
   // Listen for custom toggle event and spacebar
   useEffect(() => {
     const attemptToggle = () => {
+      // 마이크 설정(입력 테스트) 창이 열려 있는 동안에는 음성 인식 활성화 차단
+      if (isMicModalOpen) {
+        return;
+      }
       if (permissionState !== 'granted') {
         setIsModalOpen(true);
         return;
@@ -765,7 +758,86 @@ export default function InputArea({
       window.removeEventListener('toggleMic', attemptToggle);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [permissionState, setIsListening]);
+  }, [permissionState, setIsListening, isMicModalOpen]);
+
+  // 초록색 고정단어/문장 창을 한 번 더 클릭하면 음성 녹음을 끄고 타이핑 입력창으로 커서 이동 + 반짝임 효과
+  useEffect(() => {
+    const handleFocusTypingInput = () => {
+      setIsListening(false);
+      textInputRef.current?.focus();
+      setIsInputFlashing(true);
+      if (flashTimerRef.current !== null) {
+        clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = window.setTimeout(() => {
+        flashTimerRef.current = null;
+        setIsInputFlashing(false);
+      }, 1200);
+    };
+
+    window.addEventListener('focusTypingInput', handleFocusTypingInput);
+    return () => {
+      window.removeEventListener('focusTypingInput', handleFocusTypingInput);
+      if (flashTimerRef.current !== null) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+    };
+  }, [setIsListening]);
+
+  // 타이핑 모드(마이크 꺼짐)일 때는 하단 입력창으로 커서 자동 이동 (TTS 일시중지·다른 입력 요소 편집 중 제외)
+  useEffect(() => {
+    if (!isListening && !isTtsSpeakingRef.current) {
+      const active = document.activeElement as HTMLElement | null;
+      const isEditingOther = active && (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
+      if (!isEditingOther) {
+        textInputRef.current?.focus();
+      }
+    }
+  }, [isListening, activeTarget]);
+
+  // 번역 문장 스피커(TTS) 재생 중에는 마이크 음성인식을 일시 비활성화해 스피커 소리가 다시 입력되지 않도록 차단
+  useEffect(() => {
+    const handleTtsStart = () => {
+      if (!isTtsSpeakingRef.current) {
+        wasListeningBeforeTtsRef.current = isListeningRef.current;
+      }
+      isTtsSpeakingRef.current = true;
+
+      if (interimFinalizeTimerRef.current !== null) {
+        clearTimeout(interimFinalizeTimerRef.current);
+        interimFinalizeTimerRef.current = null;
+      }
+      lastInterimRef.current = '';
+      onInterimMessageRef.current('');
+
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+      stopActiveStream();
+      setIsListening(false);
+    };
+
+    const handleTtsEnd = () => {
+      const shouldResume = wasListeningBeforeTtsRef.current;
+      isTtsSpeakingRef.current = false;
+      wasListeningBeforeTtsRef.current = false;
+      if (shouldResume && !document.hidden) {
+        setIsListening(true);
+      }
+    };
+
+    window.addEventListener('ttsStart', handleTtsStart);
+    window.addEventListener('ttsEnd', handleTtsEnd);
+    return () => {
+      window.removeEventListener('ttsStart', handleTtsStart);
+      window.removeEventListener('ttsEnd', handleTtsEnd);
+    };
+  }, [setIsListening, stopActiveStream]);
 
   const toggleListening = () => {
     if (permissionState !== 'granted') {
@@ -786,6 +858,12 @@ export default function InputArea({
       inputText = inputText.replace(/\s*느낌표$/, '!');
       inputText = inputText.replace(/\s*마침표$/, '.');
       inputText = inputText.replace(/\s*쉼표$/, ',');
+    }
+
+    // 고정 단어창이 선택되어 있으면 실시간 대화 대신 고정 단어로 추가·번역
+    if (activeTarget === 'keywords') {
+      onAddKeyword(inputText);
+      return;
     }
 
     // Get unique target languages to avoid duplicate API calls
@@ -863,24 +941,45 @@ export default function InputArea({
       <div className="bg-white dark:bg-slate-800 p-4 border-t border-slate-200 dark:border-slate-700 z-10 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)] flex items-center justify-between w-full gap-4">
         <form onSubmit={handleSubmit} className="flex items-center space-x-3 flex-1 min-w-0 pr-4">
           
-          {/* Source Language Selector */}
-          <select
-            value={sourceLang}
-            onChange={(e) => onSourceLangChange(e.target.value)}
-            className="bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200 px-3 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 min-w-[120px] font-medium shrink-0"
+          {/* 현재 입력 대상 표시 배지 */}
+          <span
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              activeTarget === 'keywords'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-blue-600 text-white'
+            }`}
+            title="상단 실시간 번역 영역 또는 하단 고정단어/문장 영역을 클릭해 전환"
           >
-            {SUPPORTED_LANGUAGES.map(lang => (
-              <option key={lang.code} value={lang.code}>{lang.name}</option>
-            ))}
-          </select>
+            {activeTarget === 'keywords' ? '고정단어/문장' : '실시간 번역'}
+          </span>
 
           {/* Text Input */}
           <input
+            ref={textInputRef}
+            data-main-typing-input="true"
             type="text"
             value={text}
+            onFocus={() => {
+              // 하단 입력창을 직접 클릭해 타이핑할 때도 음성 모드를 해제해 상태 배지를 타이핑으로 동기화
+              if (isListeningRef.current) {
+                setIsListening(false);
+              }
+            }}
             onChange={(e) => setText(e.target.value)}
-            placeholder="번역할 텍스트를 입력하거나 마이크로 말씀하세요..."
-            className="flex-1 min-w-0 bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-200 px-4 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 placeholder-slate-400 dark:placeholder-slate-500"
+            placeholder={
+              activeTarget === 'keywords'
+                ? '고정단어/문장에 추가할 내용을 입력하거나 마이크로 말씀하세요...'
+                : '실시간 번역할 텍스트를 입력하거나 마이크로 말씀하세요...'
+            }
+            className={`flex-1 min-w-0 px-4 py-3 rounded-xl border outline-none focus:ring-2 transition-all ${
+              activeTarget === 'keywords'
+                ? isInputFlashing
+                  ? 'bg-emerald-100 dark:bg-emerald-900/60 border-emerald-500 text-emerald-950 dark:text-emerald-100 ring-4 ring-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.65)] animate-pulse placeholder-emerald-600/70'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-950 dark:text-emerald-100 focus:ring-emerald-500 placeholder-emerald-600/60 dark:placeholder-emerald-400/60'
+                : isInputFlashing
+                  ? 'bg-blue-100 dark:bg-blue-900/60 border-blue-500 text-blue-950 dark:text-blue-100 ring-4 ring-blue-400 shadow-[0_0_20px_rgba(59,130,246,0.65)] animate-pulse placeholder-blue-500/70'
+                  : 'bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700 text-blue-950 dark:text-blue-100 focus:ring-blue-500 placeholder-blue-500/60 dark:placeholder-blue-400/60'
+            }`}
           />
 
           {/* Submit Button */}
@@ -952,22 +1051,6 @@ export default function InputArea({
           />
         </a>
       </div>
-
-      <MicSetupModal
-        isOpen={isModalOpen}
-        permissionState={permissionState}
-        devices={micDevices}
-        selectedDeviceId={selectedDeviceId}
-        onSelectDevice={(nextId) => {
-          if (isListening && recognitionRef.current) {
-            try { recognitionRef.current.stop(); } catch { /* ignore */ }
-          }
-          handleSelectDevice(nextId);
-        }}
-        onRequestPermission={requestMicPermission}
-        onStartListening={() => setIsListening(true)}
-        onClose={() => setIsModalOpen(false)}
-      />
     </>
   );
 }

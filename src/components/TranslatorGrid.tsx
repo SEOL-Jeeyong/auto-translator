@@ -14,6 +14,9 @@ interface TranslatorGridProps {
   onEditMessage: (timestamp: number, newText: string) => void;
   isListening: boolean;
   micLevel?: number;
+  isInputTargetActive?: boolean;
+  onSelectInputTarget?: () => void;
+  onClearMessages?: () => void;
 }
 
 export default function TranslatorGrid({ 
@@ -27,7 +30,10 @@ export default function TranslatorGrid({
   interimText,
   onEditMessage,
   isListening,
-  micLevel = 0
+  micLevel = 0,
+  isInputTargetActive = true,
+  onSelectInputTarget,
+  onClearMessages,
 }: TranslatorGridProps) {
   
   // 모든 분할 창의 동일한 메시지(timestamp 기준) 높이를 똑같이 맞춤
@@ -60,12 +66,14 @@ export default function TranslatorGrid({
   if (splitDirection === 'vertical') {
     gridClass = layoutMode === 2 ? 'grid-cols-2' 
               : layoutMode === 3 ? 'grid-cols-3' 
-              : 'grid-cols-2 lg:grid-cols-4';
+              : layoutMode === 4 ? 'grid-cols-2 lg:grid-cols-4'
+              : 'grid-cols-2 lg:grid-cols-5';
   } else {
     // horizontal split (rows)
     gridClass = layoutMode === 2 ? 'grid-cols-1 grid-rows-2' 
               : layoutMode === 3 ? 'grid-cols-1 grid-rows-3' 
-              : 'grid-cols-1 grid-rows-4';
+              : layoutMode === 4 ? 'grid-cols-1 grid-rows-4'
+              : 'grid-cols-1 grid-rows-5';
   }
 
   return (
@@ -83,6 +91,9 @@ export default function TranslatorGrid({
           onEditMessage={onEditMessage}
           isListening={isListening}
           micLevel={micLevel}
+          isInputTargetActive={isInputTargetActive}
+          onSelectInputTarget={onSelectInputTarget}
+          onClearMessages={onClearMessages}
         />
       ))}
     </div>
