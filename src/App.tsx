@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 import Header from './components/Header';
 import TranslatorGrid from './components/TranslatorGrid';
 import InputArea from './components/InputArea';
@@ -7,7 +8,18 @@ import type { PaneState, LayoutMode, Message, SplitDirection } from './types';
 
 const MIC_DEVICE_STORAGE_KEY = 'translator_mic_device_id';
 
+// 정식 Google Chrome 브라우저 여부 판별 (웨일·엣지·오페라·브레이브 등 타 Chromium 계열 제외)
+function isGenuineChrome(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const ua = navigator.userAgent;
+  const hasChrome = /Chrome\//i.test(ua) || /CriOS\//i.test(ua);
+  const isOtherChromium = /Whale|Edg|OPR|Opera|SamsungBrowser|YaBrowser|UCBrowser/i.test(ua);
+  const isBrave = Boolean((navigator as Navigator & { brave?: unknown }).brave);
+  return hasChrome && !isOtherChromium && !isBrave;
+}
+
 function App() {
+  const [showChromeNotice, setShowChromeNotice] = useState<boolean>(() => !isGenuineChrome());
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(4);
   const [splitDirection, setSplitDirection] = useState<SplitDirection>('vertical');
   const [fontSize, setFontSize] = useState<number>(18);
@@ -172,6 +184,27 @@ function App() {
         onSelectMic={handleSelectMic}
         onOpenMicModal={() => setIsMicModalOpen(true)}
       />
+
+      {/* 크롬 외 브라우저(웨일·엣지·사파리 등) 접속 시에만 표시되는 음성 인식 권장 안내 */}
+      {showChromeNotice && (
+        <div className="flex items-center justify-between px-6 py-2 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-sm">
+          <div className="flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              정확하고 안정적인 음성 인식을 위해 <strong>Google Chrome(크롬)</strong> 브라우저 사용을 권장합니다.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowChromeNotice(false)}
+            className="p-1 rounded-md text-amber-700 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:bg-amber-900/60 transition-colors shrink-0"
+            aria-label="안내 닫기"
+            title="닫기"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       
       <main className="flex-1 overflow-hidden p-4">
         <TranslatorGrid 
