@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { AlertCircle, GripHorizontal, GripVertical, X } from 'lucide-react';
+import { AlertCircle, ChevronUp, GripHorizontal, GripVertical, Pin, X } from 'lucide-react';
 import Header from './components/Header';
 import TranslatorGrid from './components/TranslatorGrid';
 import InputArea from './components/InputArea';
@@ -67,6 +67,7 @@ function App() {
   const [sourceLang, setSourceLang] = useState<string>('ko');
   const [interimText, setInterimText] = useState<string>('');
   const [activeTarget, setActiveTarget] = useState<'messages' | 'keywords'>('messages');
+  const [isKeywordsCollapsed, setIsKeywordsCollapsed] = useState<boolean>(false);
 
   // 고정 단어 목록 (브라우저 저장)
   const [pinnedKeywords, setPinnedKeywords] = useState<PinnedKeyword[]>(() => {
@@ -189,6 +190,17 @@ function App() {
 
   const handleCloseMicDropdown = useCallback(() => {
     setIsMicModalOpen(false);
+  }, []);
+
+  // 고정단어/문장 창 숨기기·펼치기 (숨길 때 입력 대상은 실시간 번역 창으로 복귀)
+  const handleToggleKeywordsCollapse = useCallback(() => {
+    setIsKeywordsCollapsed((prev) => {
+      const next = !prev;
+      if (next) {
+        setActiveTarget('messages');
+      }
+      return next;
+    });
   }, []);
 
   // 고정단어/문장 창 첫 클릭 시 입력 대상 전환 + 녹음 자동 시작 (마이크 테스트 중에는 비활성)
@@ -423,8 +435,12 @@ function App() {
           onClick={() => setActiveTarget('messages')}
           className={`min-h-0 min-w-0 overflow-hidden rounded-2xl transition-all ${
             activeTarget === 'messages' ? 'ring-2 ring-blue-400/60' : ''
-          }`}
-          style={{ flexBasis: `${splitRatio}%`, flexGrow: 0, flexShrink: 0 }}
+          } ${isKeywordsCollapsed ? 'flex-1' : ''}`}
+          style={
+            isKeywordsCollapsed
+              ? undefined
+              : { flexBasis: `${splitRatio}%`, flexGrow: 0, flexShrink: 0 }
+          }
         >
           <TranslatorGrid 
             panes={panes.slice(0, layoutMode)} 
@@ -444,71 +460,98 @@ function App() {
           />
         </div>
 
-        {/* 비율 조절 드래그 핸들 (더블클릭 시 80:20 기본값 복원) */}
-        <div
-          role="separator"
-          aria-orientation={splitDirection === 'horizontal' ? 'vertical' : 'horizontal'}
-          aria-label="언어창과 고정단어/문장 창 비율 조절"
-          aria-valuenow={splitRatio}
-          aria-valuemin={MIN_SPLIT_RATIO}
-          aria-valuemax={MAX_SPLIT_RATIO}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            setIsDraggingSplit(true);
-          }}
-          onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
-          title={
-            splitDirection === 'horizontal'
-              ? '좌우로 드래그해 비율 조절 (더블클릭: 기본값 80:20)'
-              : '위아래로 드래그해 비율 조절 (더블클릭: 기본값 80:20)'
-          }
-          className={`group relative flex items-center justify-center shrink-0 select-none ${
-            splitDirection === 'horizontal' ? 'w-4 cursor-col-resize' : 'h-4 cursor-row-resize'
-          }`}
-        >
-          <div
-            className={`rounded-full flex items-center justify-center transition-colors ${
-              splitDirection === 'horizontal' ? 'w-1.5 h-20' : 'h-1.5 w-20'
-            } ${
-              isDraggingSplit
-                ? 'bg-blue-500 text-white'
-                : 'bg-slate-300 group-hover:bg-blue-400 dark:bg-slate-600 dark:group-hover:bg-blue-500 text-slate-500'
-            }`}
-          >
-            {splitDirection === 'horizontal' ? (
-              <GripVertical className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
-            ) : (
-              <GripHorizontal className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
-            )}
-          </div>
-          {isDraggingSplit && (
-            <span
-              className={`absolute px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold shadow-sm pointer-events-none whitespace-nowrap ${
-                splitDirection === 'horizontal' ? 'top-2 left-1/2 -translate-x-1/2' : 'right-2'
+        {!isKeywordsCollapsed && (
+          <>
+            {/* 비율 조절 드래그 핸들 (더블클릭 시 80:20 기본값 복원) */}
+            <div
+              role="separator"
+              aria-orientation={splitDirection === 'horizontal' ? 'vertical' : 'horizontal'}
+              aria-label="언어창과 고정단어/문장 창 비율 조절"
+              aria-valuenow={splitRatio}
+              aria-valuemin={MIN_SPLIT_RATIO}
+              aria-valuemax={MAX_SPLIT_RATIO}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                setIsDraggingSplit(true);
+              }}
+              onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+              title={
+                splitDirection === 'horizontal'
+                  ? '좌우로 드래그해 비율 조절 (더블클릭: 기본값 80:20)'
+                  : '위아래로 드래그해 비율 조절 (더블클릭: 기본값 80:20)'
+              }
+              className={`group relative flex items-center justify-center shrink-0 select-none ${
+                splitDirection === 'horizontal' ? 'w-4 cursor-col-resize' : 'h-4 cursor-row-resize'
               }`}
             >
-              {splitRatio}% : {100 - splitRatio}%
-            </span>
-          )}
-        </div>
+              <div
+                className={`rounded-full flex items-center justify-center transition-colors ${
+                  splitDirection === 'horizontal' ? 'w-1.5 h-20' : 'h-1.5 w-20'
+                } ${
+                  isDraggingSplit
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-slate-300 group-hover:bg-blue-400 dark:bg-slate-600 dark:group-hover:bg-blue-500 text-slate-500'
+                }`}
+              >
+                {splitDirection === 'horizontal' ? (
+                  <GripVertical className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
+                ) : (
+                  <GripHorizontal className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" />
+                )}
+              </div>
+              {isDraggingSplit && (
+                <span
+                  className={`absolute px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold shadow-sm pointer-events-none whitespace-nowrap ${
+                    splitDirection === 'horizontal' ? 'top-2 left-1/2 -translate-x-1/2' : 'right-2'
+                  }`}
+                >
+                  {splitRatio}% : {100 - splitRatio}%
+                </span>
+              )}
+            </div>
 
-        <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
-          <PinnedKeywordsBar
-            keywords={pinnedKeywords}
-            panes={panes.slice(0, layoutMode)}
-            layoutMode={layoutMode}
-            splitDirection={splitDirection}
-            sourceLang={sourceLang}
-            fontSize={fontSize}
-            isActive={activeTarget === 'keywords'}
-            isListening={isListening}
-            micLevel={micLevel}
-            onSelect={handleSelectKeywordsTarget}
-            onRemoveKeyword={handleRemoveKeyword}
-            onClearKeywords={handleClearKeywords}
-          />
-        </div>
+            <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
+              <PinnedKeywordsBar
+                keywords={pinnedKeywords}
+                panes={panes.slice(0, layoutMode)}
+                layoutMode={layoutMode}
+                splitDirection={splitDirection}
+                sourceLang={sourceLang}
+                fontSize={fontSize}
+                isActive={activeTarget === 'keywords'}
+                isListening={isListening}
+                micLevel={micLevel}
+                onSelect={handleSelectKeywordsTarget}
+                onRemoveKeyword={handleRemoveKeyword}
+                onClearKeywords={handleClearKeywords}
+                onToggleCollapse={handleToggleKeywordsCollapse}
+              />
+            </div>
+          </>
+        )}
       </main>
+
+      {/* 고정단어/문장 숨김 상태: 하단 탭만 표시 (입력창 숨김) */}
+      {isKeywordsCollapsed && (
+        <div className="px-4 pb-2 bg-slate-50 dark:bg-[#090d16] shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleKeywordsCollapse}
+            className="w-full flex items-center gap-2 px-4 py-2 rounded-xl border border-emerald-300 bg-emerald-100/80 hover:bg-emerald-200/75 text-emerald-900 dark:border-emerald-400/50 dark:bg-[#0f211c] dark:hover:bg-[#132c25] dark:text-emerald-200 shadow-sm transition-colors"
+            aria-label="고정단어/문장 창 펼치기"
+          >
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold">
+              <Pin className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>고정단어/문장</span>
+              <span className="text-xs font-medium opacity-75">({pinnedKeywords.length}개)</span>
+            </span>
+            <span className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/90 border border-emerald-300/80 text-emerald-700 dark:bg-slate-800 dark:border-emerald-500/50 dark:text-emerald-300">
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span>펼치기</span>
+            </span>
+          </button>
+        </div>
+      )}
 
       <InputArea 
         sourceLang={sourceLang}

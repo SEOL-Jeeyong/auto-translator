@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Pin, Trash2, Volume2, X } from 'lucide-react';
+import { ChevronDown, Keyboard, Pin, Trash2, Volume2, X } from 'lucide-react';
 import type { LayoutMode, PaneState, PinnedKeyword, SplitDirection } from '../types';
 import { speakWithMicPause as speakText } from '../utils/speech';
 
@@ -16,6 +16,7 @@ interface PinnedKeywordsBarProps {
   onSelect: () => void;
   onRemoveKeyword: (id: string) => void;
   onClearKeywords: () => void;
+  onToggleCollapse?: () => void;
 }
 
 export default function PinnedKeywordsBar({
@@ -31,6 +32,7 @@ export default function PinnedKeywordsBar({
   onSelect,
   onRemoveKeyword,
   onClearKeywords,
+  onToggleCollapse,
 }: PinnedKeywordsBarProps) {
   const isVerticalColumns = splitDirection === 'vertical';
 
@@ -195,6 +197,21 @@ export default function PinnedKeywordsBar({
                         <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap hidden sm:inline">
                           ({keywords.length}개)
                         </span>
+                        {onToggleCollapse && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleCollapse();
+                            }}
+                            className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border border-emerald-300/80 bg-white/90 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/50 dark:bg-slate-800 dark:text-emerald-300 dark:hover:bg-emerald-950/60 transition-colors whitespace-nowrap shrink-0"
+                            title="고정단어/문장 창 숨기기"
+                            aria-label="고정단어/문장 창 숨기기"
+                          >
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            <span>숨기기</span>
+                          </button>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
